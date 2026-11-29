@@ -1,0 +1,16 @@
+{
+  "manifest_version": 2,
+  "name": "Annotation Images",
+  "version": "0.1.0",
+  "description": "Keep tagged image annotations as PNG files in a folder, named by annotation key",
+  "author": "Jaeho Cho",
+  "homepage_url": "https://github.com/jaehho/zotero-annotation-images",
+  "applications": {
+    "zotero": {
+      "id": "annotation-images@jaeho.dev",
+      "update_url": "https://github.com/jaehho/zotero-annotation-images/releases/latest/download/updates.json",
+      "strict_min_version": "10.0",
+      "strict_max_version": "12.*"
+    }
+  }
+}
