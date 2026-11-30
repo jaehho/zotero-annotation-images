@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 — 2026-11-30
+
+- Fixed: the Paired collection list in Settings did not open once Better BibTeX's settings page had been visited (jaehho/zotero#24). It is now a menu like Zotero's own settings use.
+
 ## 0.3.0 — 2026-11-30
 
 - Settings → Annotation Images: add, change and remove projects (tag, folder, paired collection) on a page instead of editing JSON. The projects live in the new `extensions.zotero-annotation-images.projects` pref; the 0.2 `folders` pref is moved into it on the first start.
