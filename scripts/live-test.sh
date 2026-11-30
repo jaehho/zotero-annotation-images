@@ -25,9 +25,11 @@ user_pref("extensions.zotero.useDataDir", true);
 user_pref("extensions.zotero.automaticScraperUpdates", false);
 user_pref("extensions.update.enabled", false);
 user_pref("extensions.zoteroOpenOfficeIntegration.skipInstallation", true);
+user_pref("extensions.zotero-annotation-images.folders", "{\\"figure:old\\": \\"~/old-figures\\"}");
 EOF
 # skipInstallation: a fresh profile otherwise runs unopkg, which reinstalls Zotero's
 # add-in into the user's real LibreOffice profile (~/.config/libreoffice).
+# The folders pref is version 0.2's; the suite checks that startup moves it into the projects pref.
 
 make -C "$ROOT" xpi >/dev/null
 cp "$(ls -t "$ROOT"/build/zotero-annotation-images-*.xpi | head -1)" "$PROFILE/extensions/$ID.xpi"

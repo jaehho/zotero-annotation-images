@@ -1,0 +1,20 @@
+<linkset>
+  <html:link rel="localization" href="annotation-images.ftl"/>
+</linkset>
+<vbox id="annotation-images-pane" onload="Zotero.AnnotationImages.initPane(this)">
+  <groupbox>
+    <label><html:h2 data-l10n-id="annotation-images-pane-projects"/></label>
+    <description data-l10n-id="annotation-images-pane-intro"/>
+    <html:div id="annotation-images-projects">
+      <html:span class="annotation-images-heading" data-l10n-id="annotation-images-pane-tag"/>
+      <html:span class="annotation-images-heading" data-l10n-id="annotation-images-pane-folder"/>
+      <html:span/>
+      <html:span class="annotation-images-heading" data-l10n-id="annotation-images-pane-collection"/>
+      <html:span/>
+    </html:div>
+    <hbox>
+      <button id="annotation-images-add" data-l10n-id="annotation-images-pane-add"/>
+    </hbox>
+    <description id="annotation-images-error" hidden="true"/>
+  </groupbox>
+</vbox>

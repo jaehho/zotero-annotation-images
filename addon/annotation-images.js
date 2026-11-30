@@ -1,5 +1,6 @@
-/* Keeps every image annotation that carries a mapped tag as <annotationKey>.png
- * in that tag's folder (the folders pref maps tag -> folder).
+/* Keeps every image annotation that carries a project's tag as <annotationKey>.png
+ * in that project's folder, and tags the image annotations of a project's paired
+ * collection (the projects pref, edited in Settings → Annotation Images).
  *
  * Zotero keeps a rendered PNG of each image annotation in
  * <data dir>/cache/library/<key>.png and deletes it when the rectangle changes
@@ -10,7 +11,12 @@
  */
 "use strict";
 
+const PROJECTS_PREF = "extensions.zotero-annotation-images.projects";
+// Version 0.2's tag -> folder object, moved into PROJECTS_PREF once on startup.
 const FOLDERS_PREF = "extensions.zotero-annotation-images.folders";
+// Annotations tagged per transaction when a collection is paired, so a large
+// collection does not hold the database in one long transaction.
+const TAG_BATCH = 50;
 // Coalesces the events of one change (item add/modify, item-tag, the render's
 // own modify) into one pass.
 const SETTLE_MS = 250;
@@ -21,19 +27,31 @@ function log(msg) {
 }
 
 class AnnotationImagesPlugin {
-  constructor({ id }) {
+  constructor({ id, rootURI }) {
     this.id = id;
+    this.rootURI = rootURI;
     this.pending = new Map(); // annotation key -> item ID, or null once deleted
     this.timer = null;
     this.work = Promise.resolve();
     this.observerID = null;
     this.menuID = null;
     this.saveCacheImage = null;
+    this.pane = null;
   }
 
   start() {
-    this.observerID = Zotero.Notifier.registerObserver(this, ["item", "item-tag"], "annotationImages");
+    this.migrateFolders();
+    this.observerID = Zotero.Notifier.registerObserver(
+      this,
+      ["item", "item-tag", "collection-item"],
+      "annotationImages",
+    );
     this.hookCacheImages();
+    void Zotero.PreferencePanes.register({
+      pluginID: this.id,
+      src: this.rootURI + "preferences.xhtml",
+      stylesheets: [this.rootURI + "preferences.css"],
+    });
     this.menuID = Zotero.MenuManager.registerMenu({
       menuID: "annotation-images-update",
       pluginID: this.id,
@@ -84,6 +102,16 @@ class AnnotationImagesPlugin {
     }
   }
 
+  // Called by preferences.xhtml when Settings shows the pane.
+  initPane(root) {
+    this.pane = new AnnotationImagesPane(this, root);
+    this.pane.init();
+  }
+
+  confirm(win, text) {
+    return Services.prompt.confirm(win, "Annotation Images", text);
+  }
+
   addToWindow(win) {
     win.MozXULElement.insertFTLIfNeeded("annotation-images.ftl");
   }
@@ -94,24 +122,40 @@ class AnnotationImagesPlugin {
 
   // -- prefs ---------------------------------------------------------------
 
-  // The folders pref as a Map of absolute folder -> Set of tags, or null when
-  // the pref is not valid JSON of that shape. Folders need not exist yet.
-  folders() {
-    const pref = Zotero.Prefs.get(FOLDERS_PREF, true);
-    let folders;
+  migrateFolders() {
+    if (Services.prefs.prefHasUserValue(PROJECTS_PREF) || !Services.prefs.prefHasUserValue(FOLDERS_PREF)) return;
     try {
-      folders = F.parseFolders(pref, Services.dirsvc.get("Home", Ci.nsIFile).path);
+      const projects = F.projectsFromFolders(Zotero.Prefs.get(FOLDERS_PREF, true));
+      Zotero.Prefs.set(PROJECTS_PREF, JSON.stringify(projects), true);
+      Zotero.Prefs.clear(FOLDERS_PREF, true);
+      log(`moved ${FOLDERS_PREF} into ${PROJECTS_PREF}`);
     } catch (e) {
-      log(`${FOLDERS_PREF} is ${e.message}: ${pref}`);
+      log(`left ${FOLDERS_PREF} alone: ${e.message}`);
+    }
+  }
+
+  // The projects pref with absolute folders, or null when it is not valid JSON of
+  // that shape. Folders need not exist yet.
+  projects() {
+    const pref = Zotero.Prefs.get(PROJECTS_PREF, true);
+    let projects;
+    try {
+      projects = F.parseProjects(pref, Services.dirsvc.get("Home", Ci.nsIFile).path);
+    } catch (e) {
+      log(`${PROJECTS_PREF} is ${e.message}: ${pref}`);
       return null;
     }
-    for (const folder of folders.keys()) {
-      if (!PathUtils.isAbsolute(folder)) {
-        log(`skipping ${folder}: not an absolute path`);
-        folders.delete(folder);
-      }
-    }
-    return folders;
+    return projects.filter(({ folder }) => {
+      if (PathUtils.isAbsolute(folder)) return true;
+      log(`skipping ${folder}: not an absolute path`);
+      return false;
+    });
+  }
+
+  // The projects as a Map of folder -> Set of tags, or null when the pref is invalid.
+  folders() {
+    const projects = this.projects();
+    return projects && F.foldersOf(projects);
   }
 
   wanted(item, tags) {
@@ -126,6 +170,17 @@ class AnnotationImagesPlugin {
   // -- notifier ------------------------------------------------------------
 
   notify(event, type, ids, extraData) {
+    if (type === "collection-item") {
+      if (event !== "add") return;
+      // collection-item IDs are "<collectionID>-<itemID>"
+      const joined = ids.map((id) => String(id).split("-").map(Number));
+      void this.enqueue(() => this.tagJoined(joined));
+      return;
+    }
+    if (type === "item" && event === "add") {
+      const added = Zotero.Items.get(ids).filter((item) => item?.isAnnotation());
+      if (added.length) void this.enqueue(() => this.tagCreated(added));
+    }
     if (type === "item" && event === "delete") {
       for (const id of ids) {
         const key = extraData?.[id]?.key;
@@ -220,6 +275,92 @@ class AnnotationImagesPlugin {
     return true;
   }
 
+  // -- paired collections ----------------------------------------------------
+
+  // The projects whose paired collection is collectionID or one of its ancestors.
+  projectsPairedWith(projects, collectionID) {
+    const lineage = new Set();
+    for (let c = Zotero.Collections.get(collectionID); c; c = c.parentID && Zotero.Collections.get(c.parentID)) {
+      lineage.add(c.id);
+    }
+    return projects.filter(({ collection }) => {
+      const paired = collection && Zotero.Collections.getByLibraryAndKey(collection.libraryID, collection.key);
+      return paired && lineage.has(paired.id);
+    });
+  }
+
+  // The image annotations, not in the trash, of a top-level item's attachments
+  // (or of the item itself when it is an attachment).
+  imageAnnotationsOf(item) {
+    const attachments = item.isRegularItem() ? Zotero.Items.get(item.getAttachments()) : [item];
+    return attachments
+      .filter((attachment) => attachment?.isFileAttachment() && attachment.getAnnotations)
+      .flatMap((attachment) => attachment.getAnnotations())
+      .filter((annotation) => annotation.annotationType === "image" && !annotation.deleted);
+  }
+
+  // The image annotations in a collection and its subcollections that lack the tag.
+  untaggedInCollection(collection, tag) {
+    const collections = [collection, ...Zotero.Collections.getByParent(collection.id, true)];
+    const annotations = new Map();
+    for (const c of collections) {
+      for (const item of c.getChildItems()) {
+        if (item.deleted) continue;
+        for (const annotation of this.imageAnnotationsOf(item)) {
+          if (annotation.isEditable() && !annotation.hasTag(tag)) annotations.set(annotation.id, annotation);
+        }
+      }
+    }
+    return [...annotations.values()];
+  }
+
+  // Adds the tag to each annotation; the notifier events that follow write the files.
+  async tagAll(annotations, tag) {
+    for (let i = 0; i < annotations.length; i += TAG_BATCH) {
+      await Zotero.DB.executeTransaction(async () => {
+        for (const annotation of annotations.slice(i, i + TAG_BATCH)) {
+          if (annotation.addTag(tag)) await annotation.save();
+        }
+      });
+    }
+    log(`tagged ${annotations.length} annotation(s) ${tag}`);
+  }
+
+  // New image annotations get the tags of the projects paired with a collection
+  // their item is in.
+  async tagCreated(annotations) {
+    const projects = this.projects()?.filter((project) => project.collection);
+    if (!projects?.length) return;
+    for (const annotation of annotations) {
+      if (annotation.annotationType !== "image" || annotation.deleted || !annotation.isEditable()) continue;
+      const attachment = annotation.parentItem;
+      const top = attachment?.parentItem || attachment;
+      if (!top) continue;
+      const tags = new Set(
+        top.getCollections().flatMap((id) => this.projectsPairedWith(projects, id).map((p) => p.tag)),
+      );
+      const missing = [...tags].filter((tag) => !annotation.hasTag(tag));
+      if (!missing.length) continue;
+      for (const tag of missing) annotation.addTag(tag);
+      await annotation.saveTx();
+      log(`tagged new ${annotation.key} ${missing.join(", ")}`);
+    }
+  }
+
+  // An item that joins a paired collection gets the project's tag on its image annotations.
+  async tagJoined(joined) {
+    const projects = this.projects()?.filter((project) => project.collection);
+    if (!projects?.length) return;
+    for (const [collectionID, itemID] of joined) {
+      const item = Zotero.Items.get(itemID);
+      if (!item || item.deleted) continue;
+      for (const { tag } of this.projectsPairedWith(projects, collectionID)) {
+        const untagged = this.imageAnnotationsOf(item).filter((a) => a.isEditable() && !a.hasTag(tag));
+        if (untagged.length) await this.tagAll(untagged, tag);
+      }
+    }
+  }
+
   // -- Tools → Update Annotation Images -----------------------------------
 
   updateAll() {
@@ -239,8 +380,8 @@ class AnnotationImagesPlugin {
       line.setError();
       line.setText(
         folders
-          ? `Set ${FOLDERS_PREF} in the Config Editor first, e.g. {"figure": "~/notes/figures"}.`
-          : `${FOLDERS_PREF} is not a JSON object of tag to folder.`,
+          ? "Add a project in Settings → Annotation Images first."
+          : `${PROJECTS_PREF} is not a JSON array of projects.`,
       );
       progress.startCloseTimer(10000);
       return null;

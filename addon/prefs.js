@@ -1,4 +1,4 @@
-// Which tag goes to which folder, as a JSON object of tag -> folder, e.g.
-// {"fig:lab": "~/projects/lab/notes/figures"}. A leading ~/ is the home
-// folder. Empty ({}) turns the plugin off.
-pref("extensions.zotero-annotation-images.folders", "{}");
+// The projects, as a JSON array of {tag, folder, collection}, edited in Settings →
+// Annotation Images. A leading ~/ in a folder is the home folder; collection, when
+// present, is "<libraryID>/<collectionKey>". Empty ([]) turns the plugin off.
+pref("extensions.zotero-annotation-images.projects", "[]");

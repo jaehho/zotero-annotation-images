@@ -5,12 +5,16 @@
 "use strict";
 
 var AnnotationImagesSelfTest = (() => {
+  const PROJECTS_PREF = "extensions.zotero-annotation-images.projects";
   const FOLDERS_PREF = "extensions.zotero-annotation-images.folders";
+  // scripts/live-test.sh starts Zotero with version 0.2's pref set to this.
+  const OLD_FOLDERS = { "figure:old": "~/old-figures" };
   const RED = [10, 10, 90, 90]; // inside the red half, in PDF points
   const BLUE = [110, 10, 190, 90]; // inside the blue half
   // Two projects, each with its own tag and folder; `figure` alone is mapped to none.
   const TAG_A = "figure:a";
   const TAG_B = "figure:b";
+  const TAG_C = "figure:c"; // the project paired with a collection
 
   async function run(plugin, { fixture, root, report }) {
     const checks = [];
@@ -23,6 +27,8 @@ var AnnotationImagesSelfTest = (() => {
     const folderB = PathUtils.join(root, "b");
     const fileA = (item) => PathUtils.join(folderA, item.key + ".png");
     const fileB = (item) => PathUtils.join(folderB, item.key + ".png");
+    const folderC = PathUtils.join(root, "c");
+    const fileC = (item) => PathUtils.join(folderC, item.key + ".png");
     const exists = (path) => IOUtils.exists(path);
     const gone = async (path) => !(await IOUtils.exists(path));
     // Long enough for the plugin's debounce timer to fire and queue its pass.
@@ -32,10 +38,25 @@ var AnnotationImagesSelfTest = (() => {
     };
 
     try {
+      ok(
+        "0.2's folders pref moved into projects on startup",
+        Zotero.Prefs.get(PROJECTS_PREF, true) ===
+          JSON.stringify(Object.entries(OLD_FOLDERS).map(([tag, folder]) => ({ tag, folder }))) &&
+          !Services.prefs.prefHasUserValue(FOLDERS_PREF),
+        Zotero.Prefs.get(PROJECTS_PREF, true),
+      );
+
       const label = await toolsMenuLabel();
       ok("Tools menu item", label === "Update Annotation Images", label);
 
-      Zotero.Prefs.set(FOLDERS_PREF, JSON.stringify({ [TAG_A]: folderA, [TAG_B]: folderB }), true);
+      Zotero.Prefs.set(
+        PROJECTS_PREF,
+        JSON.stringify([
+          { tag: TAG_A, folder: folderA },
+          { tag: TAG_B, folder: folderB },
+        ]),
+        true,
+      );
       const attachment = await Zotero.Attachments.importFromFile({
         file: fixture,
         libraryID: Zotero.Libraries.userLibraryID,
@@ -195,13 +216,15 @@ var AnnotationImagesSelfTest = (() => {
         JSON.stringify(remoteCounts),
       );
 
-      Zotero.Prefs.set(FOLDERS_PREF, "{not json", true);
+      await pairing({ plugin, attachment, fixture, root, folderC, fileC, ok, settle });
+
+      Zotero.Prefs.set(PROJECTS_PREF, "{not json", true);
       const f = await annotate(attachment, "image", RED, [TAG_A]);
       await settle();
-      ok("invalid folders pref: nothing written", await gone(fileA(f)));
-      ok("invalid folders pref: update stops", (await plugin.updateAll()) === null);
-      Zotero.Prefs.set(FOLDERS_PREF, "{}", true);
-      ok("empty folders pref: update stops", (await plugin.updateAll()) === null);
+      ok("invalid projects pref: nothing written", await gone(fileA(f)));
+      ok("invalid projects pref: update stops", (await plugin.updateAll()) === null);
+      Zotero.Prefs.set(PROJECTS_PREF, "[]", true);
+      ok("empty projects pref: update stops", (await plugin.updateAll()) === null);
     } catch (e) {
       ok("suite ran to the end", false, `${e}\n${e.stack || ""}`);
     }
@@ -213,6 +236,100 @@ var AnnotationImagesSelfTest = (() => {
       failed,
       checks,
     });
+  }
+
+  // Settings → Annotation Images, driven through the pane: a third project paired with a
+  // collection that has a subcollection. plugin.confirm stands in for the modal prompt.
+  async function pairing({ plugin, fixture, root, folderC, fileC, ok, settle }) {
+    const libraryID = Zotero.Libraries.userLibraryID;
+    const paired = new Zotero.Collection({ libraryID, name: "Paired" });
+    await paired.saveTx();
+    const sub = new Zotero.Collection({ libraryID, name: "Sub", parentID: paired.id });
+    await sub.saveTx();
+    const inSub = await Zotero.Attachments.importFromFile({ file: fixture, libraryID, collections: [sub.id] });
+    const p1 = await annotate(inSub, "image", RED, []);
+    const p2 = await annotate(inSub, "image", BLUE, []);
+    const ink = await annotate(inSub, "ink", RED, []);
+    const tagged = await annotate(inSub, "image", RED, [TAG_C]);
+
+    const paneID = Zotero.PreferencePanes.pluginPanes.find((pane) => pane.pluginID === plugin.id)?.id;
+    ok("settings pane registered", !!paneID);
+    const before = plugin.pane;
+    const win = Zotero.Utilities.Internal.openPreferences(paneID);
+    try {
+      ok("settings pane opens", await until(() => plugin.pane && plugin.pane !== before));
+      const pane = plugin.pane;
+      ok("pane lists the projects", pane.rows.map((row) => row.tag.value).join(" ") === `${TAG_A} ${TAG_B}`);
+
+      pane.add.doCommand();
+      const row = pane.rows.at(-1);
+      const edit = async (input, value) => {
+        input.value = value;
+        input.dispatchEvent(new win.Event("change"));
+        await Zotero.Promise.delay(100);
+      };
+      await edit(row.tag, TAG_C);
+      await edit(row.folder, folderC);
+      ok(
+        "new project saved",
+        JSON.parse(Zotero.Prefs.get(PROJECTS_PREF, true)).some((p) => p.tag === TAG_C && p.folder === folderC),
+      );
+      ok("new project's tagged image written", await until(() => IOUtils.exists(fileC(tagged))));
+
+      let asked = null;
+      plugin.confirm = (_win, text) => {
+        asked = text;
+        return false;
+      };
+      await edit(row.collection, `${libraryID}/${paired.key}`);
+      ok("pairing asks with the count", /\b2 area annotations\b/.test((asked ?? "").replace(/[\u2068\u2069]/g, "")), asked);
+      ok(
+        "declined: collection reset, nothing tagged",
+        row.collection.value === "" && !p1.hasTag(TAG_C) &&
+          !JSON.parse(Zotero.Prefs.get(PROJECTS_PREF, true)).some((p) => p.collection),
+      );
+
+      plugin.confirm = () => true;
+      await edit(row.collection, `${libraryID}/${paired.key}`);
+      ok("accepted: subcollection's image annotations tagged", await until(() => p1.hasTag(TAG_C) && p2.hasTag(TAG_C)));
+      ok("accepted: ink not tagged", !ink.hasTag(TAG_C));
+      ok("accepted: their images written", await until(async () => (await IOUtils.exists(fileC(p1))) && (await IOUtils.exists(fileC(p2)))));
+      ok(
+        "pairing saved",
+        JSON.parse(Zotero.Prefs.get(PROJECTS_PREF, true)).some((p) => p.collection === `${libraryID}/${paired.key}`),
+      );
+
+      const created = await annotate(inSub, "image", BLUE, []);
+      ok("new annotation in a paired collection tagged", await until(() => created.hasTag(TAG_C)));
+      ok("new annotation's image written", await until(() => IOUtils.exists(fileC(created))));
+
+      const outside = await Zotero.Attachments.importFromFile({ file: fixture, libraryID });
+      const joiner = await annotate(outside, "image", RED, []);
+      await settle();
+      ok("annotation outside the collection not tagged", !joiner.hasTag(TAG_C));
+      outside.addToCollection(paired.id);
+      await outside.saveTx();
+      ok("item joining the collection: annotations tagged", await until(() => joiner.hasTag(TAG_C)));
+      ok("item joining the collection: image written", await until(() => IOUtils.exists(fileC(joiner))));
+
+      p1.removeTag(TAG_C);
+      await p1.saveTx();
+      ok("tag removed by hand: file removed", await until(async () => !(await IOUtils.exists(fileC(p1)))));
+      await settle();
+      ok("tag removed by hand: stays removed", !p1.hasTag(TAG_C));
+      outside.removeFromCollection(paired.id);
+      await outside.saveTx();
+      await settle();
+      ok("item leaving the collection keeps its tags", joiner.hasTag(TAG_C));
+
+      row.remove.click();
+      ok("removed project dropped from the pref", !Zotero.Prefs.get(PROJECTS_PREF, true).includes(TAG_C));
+      await settle();
+      ok("removed project's folder keeps its files", await IOUtils.exists(fileC(p2)));
+    } finally {
+      delete plugin.confirm;
+      win.close();
+    }
   }
 
   async function annotate(attachment, type, rect, tags) {
