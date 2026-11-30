@@ -268,6 +268,27 @@ var AnnotationImagesSelfTest = (() => {
         input.dispatchEvent(new win.Event("change"));
         await Zotero.Promise.delay(100);
       };
+      // Picks a collection as a person does: a click opens the menu, then a click on the item.
+      const pick = async (menulist, value) => {
+        const r = menulist.getBoundingClientRect();
+        const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
+        const shown = new Promise((resolve) => menulist.menupopup.addEventListener("popupshown", resolve, { once: true }));
+        win.windowUtils.sendMouseEvent("mousedown", x, y, 0, 1, 0);
+        win.windowUtils.sendMouseEvent("mouseup", x, y, 0, 1, 0);
+        const opened = await Promise.race([shown.then(() => true), Zotero.Promise.delay(2000).then(() => false)]);
+        if (!opened) return false;
+        const chosen = new Promise((resolve) => menulist.addEventListener("command", resolve, { once: true }));
+        menulist.menupopup.activateItem(menulist.menupopup.querySelector(`menuitem[value="${value}"]`));
+        await chosen;
+        await Zotero.Promise.delay(100);
+        return true;
+      };
+      // Better BibTeX's pane has a <popupset>; once loaded, it stays in this window, hidden.
+      const hiddenPopupset = win.document.createXULElement("vbox");
+      hiddenPopupset.hidden = true;
+      hiddenPopupset.append(win.document.createXULElement("popupset"));
+      win.document.documentElement.prepend(hiddenPopupset);
+
       await edit(row.tag, TAG_C);
       await edit(row.folder, folderC);
       ok(
@@ -281,16 +302,16 @@ var AnnotationImagesSelfTest = (() => {
         asked = text;
         return false;
       };
-      await edit(row.collection, `${libraryID}/${paired.key}`);
+      ok("collection menu opens on a click, beside a hidden popupset", await pick(row.collection, `${libraryID}/${paired.key}`));
       ok("pairing asks with the count", /\b2 area annotations\b/.test((asked ?? "").replace(/[\u2068\u2069]/g, "")), asked);
       ok(
         "declined: collection reset, nothing tagged",
-        row.collection.value === "" && !p1.hasTag(TAG_C) &&
+        row.collection.value === "" && row.collection.selectedIndex === 0 && !p1.hasTag(TAG_C) &&
           !JSON.parse(Zotero.Prefs.get(PROJECTS_PREF, true)).some((p) => p.collection),
       );
 
       plugin.confirm = () => true;
-      await edit(row.collection, `${libraryID}/${paired.key}`);
+      await pick(row.collection, `${libraryID}/${paired.key}`);
       ok("accepted: subcollection's image annotations tagged", await until(() => p1.hasTag(TAG_C) && p2.hasTag(TAG_C)));
       ok("accepted: ink not tagged", !ink.hasTag(TAG_C));
       ok("accepted: their images written", await until(async () => (await IOUtils.exists(fileC(p1))) && (await IOUtils.exists(fileC(p2)))));

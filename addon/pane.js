@@ -49,39 +49,49 @@ class AnnotationImagesPane {
         value: project.folder ?? "",
       }),
       choose: this.element("button"),
-      collection: this.collectionSelect(project.collection ?? ""),
+      collection: this.collectionMenu(project.collection ?? ""),
       remove: this.element("button"),
     };
-    row.saved = this.values(row);
     this.doc.l10n.setAttributes(row.choose, "annotation-images-pane-choose");
     this.doc.l10n.setAttributes(row.remove, "annotation-images-pane-remove");
-    for (const input of [row.tag, row.folder, row.collection]) {
-      input.addEventListener("change", () => void this.changed(row));
-    }
+    for (const input of [row.tag, row.folder]) input.addEventListener("change", () => void this.changed(row));
+    row.collection.addEventListener("command", () => void this.changed(row));
     row.choose.addEventListener("click", () => void this.chooseFolder(row));
     row.remove.addEventListener("click", () => this.removeRow(row));
     this.grid.append(row.tag, row.folder, row.choose, row.collection, row.remove);
+    // After the append: the menulist picks its item when it connects, and falls back to None
+    // when the paired collection no longer exists.
+    row.saved = this.values(row);
     this.rows.push(row);
     return row;
   }
 
-  // Collections of every editable library, indented under their library's name.
-  collectionSelect(value) {
-    const select = this.element("select");
-    const none = this.element("option", { value: "" });
+  // Collections of every editable library, indented under their library's name. This is a
+  // XUL menulist, as in Zotero's own settings, because an HTML <select> here opens its list
+  // inside the window's first <popupset>: once Better BibTeX's pane, which has one, is loaded
+  // and hidden, the list can no longer open.
+  collectionMenu(value) {
+    const menulist = this.xul("menulist", { value });
+    const popup = menulist.appendChild(this.xul("menupopup"));
+    const none = popup.appendChild(this.xul("menuitem", { value: "" }));
     this.doc.l10n.setAttributes(none, "annotation-images-pane-no-collection");
-    select.append(none);
     for (const library of Zotero.Libraries.getAll()) {
       if (!library.editable || !["user", "group"].includes(library.libraryType)) continue;
-      const group = this.element("optgroup", { label: library.name });
-      for (const c of Zotero.Collections.getByLibrary(library.libraryID, true)) {
-        const indent = " ".repeat(c.level || 0);
-        group.append(this.element("option", { value: `${c.libraryID}/${c.key}`, textContent: indent + c.name }));
+      const collections = Zotero.Collections.getByLibrary(library.libraryID, true);
+      if (!collections.length) continue;
+      popup.append(this.xul("menucaption", { label: library.name }));
+      for (const c of collections) {
+        const indent = "\u2003".repeat(c.level || 0);
+        popup.append(this.xul("menuitem", { value: `${c.libraryID}/${c.key}`, label: indent + c.name }));
       }
-      if (group.children.length) select.append(group);
     }
-    select.value = value;
-    return select;
+    return menulist;
+  }
+
+  xul(name, attributes = {}) {
+    const element = this.doc.createXULElement(name);
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+    return element;
   }
 
   values(row) {
