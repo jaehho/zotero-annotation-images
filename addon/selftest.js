@@ -5,17 +5,26 @@
 "use strict";
 
 var AnnotationImagesSelfTest = (() => {
-  const FOLDER_PREF = "extensions.zotero-annotation-images.folder";
+  const FOLDERS_PREF = "extensions.zotero-annotation-images.folders";
   const RED = [10, 10, 90, 90]; // inside the red half, in PDF points
   const BLUE = [110, 10, 190, 90]; // inside the blue half
+  // Two projects, each with its own tag and folder; `figure` alone is mapped to none.
+  const TAG_A = "figure:a";
+  const TAG_B = "figure:b";
 
-  async function run(plugin, { fixture, folder, report }) {
+  async function run(plugin, { fixture, root, report }) {
     const checks = [];
     const ok = (name, pass, detail = "") => {
       checks.push({ name, pass: !!pass, detail: String(detail) });
       Zotero.debug(`Annotation Images selftest: ${pass ? "ok" : "FAIL"} ${name}`);
     };
-    const file = (item) => PathUtils.join(folder, item.key + ".png");
+    // Neither folder exists yet; their parent does.
+    const folderA = PathUtils.join(root, "a");
+    const folderB = PathUtils.join(root, "b");
+    const fileA = (item) => PathUtils.join(folderA, item.key + ".png");
+    const fileB = (item) => PathUtils.join(folderB, item.key + ".png");
+    const exists = (path) => IOUtils.exists(path);
+    const gone = async (path) => !(await IOUtils.exists(path));
     // Long enough for the plugin's debounce timer to fire and queue its pass.
     const settle = async () => {
       await Zotero.Promise.delay(1000);
@@ -26,8 +35,7 @@ var AnnotationImagesSelfTest = (() => {
       const label = await toolsMenuLabel();
       ok("Tools menu item", label === "Update Annotation Images", label);
 
-      // The folder does not exist yet; its parent does.
-      Zotero.Prefs.set(FOLDER_PREF, folder, true);
+      Zotero.Prefs.set(FOLDERS_PREF, JSON.stringify({ [TAG_A]: folderA, [TAG_B]: folderB }), true);
       const attachment = await Zotero.Attachments.importFromFile({
         file: fixture,
         libraryID: Zotero.Libraries.userLibraryID,
@@ -35,27 +43,28 @@ var AnnotationImagesSelfTest = (() => {
       ok("fixture is a PDF attachment", attachment.isPDFAttachment());
 
       // A new annotation, as a sync delivers it: there is no cache image, so the plugin renders one.
-      const a = await annotate(attachment, "image", RED, ["figure"]);
-      ok("tagged image written, folder created", await until(() => IOUtils.exists(file(a))));
-      ok("file shows the red region", isColor(await color(file(a)), "red"), await color(file(a)));
+      const a = await annotate(attachment, "image", RED, [TAG_A]);
+      ok("tagged image written to its folder, folder created", await until(() => exists(fileA(a))));
+      ok("file shows the red region", isColor(await color(fileA(a)), "red"), await color(fileA(a)));
       ok(
         "file equals Zotero's cache image",
-        same(await IOUtils.read(file(a)), await IOUtils.read(Zotero.Annotations.getCacheImagePath(a))),
+        same(await IOUtils.read(fileA(a)), await IOUtils.read(Zotero.Annotations.getCacheImagePath(a))),
       );
+      ok("not written to the other project's folder", await gone(fileB(a)));
 
-      const b = await annotate(attachment, "image", BLUE, []);
-      const c = await annotate(attachment, "ink", RED, ["figure"]);
+      const b = await annotate(attachment, "image", BLUE, ["figure"]);
+      const c = await annotate(attachment, "ink", RED, [TAG_A]);
       await settle();
-      ok("untagged image not written", !(await IOUtils.exists(file(b))));
-      ok("tagged ink annotation not written", !(await IOUtils.exists(file(c))));
+      ok("image with an unmapped tag not written", (await gone(fileA(b))) && (await gone(fileB(b))));
+      ok("tagged ink annotation not written", await gone(fileA(c)));
 
       // A moved rectangle, as a sync delivers it: Zotero deletes the cache image; the plugin renders again.
       a.annotationPosition = JSON.stringify({ pageIndex: 0, rects: [BLUE] });
       await a.saveTx();
       ok(
         "synced move replaces the file",
-        await until(async () => isColor(await color(file(a)), "blue")),
-        await color(file(a)),
+        await until(async () => isColor(await color(fileA(a)), "blue")),
+        await color(fileA(a)),
       );
 
       // A moved rectangle, as the reader saves it (Zotero.Reader#onSaveAnnotations): the
@@ -71,46 +80,61 @@ var AnnotationImagesSelfTest = (() => {
       await Zotero.Notifier.commit(queue);
       ok(
         "reader's image copied as rendered",
-        await until(async () => same(await IOUtils.read(file(a)), green)),
+        await until(async () => same(await IOUtils.read(fileA(a)), green)),
       );
 
-      a.removeTag("figure");
+      a.addTag(TAG_B);
       await a.saveTx();
-      ok("tag removed: file removed", await until(async () => !(await IOUtils.exists(file(a)))));
-      a.addTag("figure");
+      ok("second project's tag: written to both folders", await until(() => exists(fileB(a))));
+      a.removeTag(TAG_A);
       await a.saveTx();
-      ok("tag added back: file written", await until(() => IOUtils.exists(file(a))));
+      ok("first tag removed: removed from its folder", await until(() => gone(fileA(a))));
+      ok("first tag removed: kept in the other folder", await exists(fileB(a)));
+      a.addTag(TAG_A);
+      await a.saveTx();
+      ok("tag added back: file written", await until(() => exists(fileA(a))));
 
       await Zotero.Items.trashTx([a.id]);
-      ok("trashed: file removed", await until(async () => !(await IOUtils.exists(file(a)))));
+      ok(
+        "trashed: removed from both folders",
+        await until(async () => (await gone(fileA(a))) && (await gone(fileB(a)))),
+      );
       a.deleted = false;
       await a.saveTx();
-      ok("restored from trash: file written", await until(() => IOUtils.exists(file(a))));
+      ok(
+        "restored from trash: written to both folders",
+        await until(async () => (await exists(fileA(a))) && (await exists(fileB(a)))),
+      );
 
       await a.eraseTx();
-      ok("deleted: file removed", await until(async () => !(await IOUtils.exists(file(a)))));
+      ok(
+        "deleted: removed from both folders",
+        await until(async () => (await gone(fileA(a))) && (await gone(fileB(a)))),
+      );
 
       // Tools → Update Annotation Images, after changes the plugin missed.
-      const d = await annotate(attachment, "image", RED, ["figure"]);
-      const e = await annotate(attachment, "image", BLUE, ["figure"]);
-      await until(async () => (await IOUtils.exists(file(d))) && (await IOUtils.exists(file(e))));
+      const d = await annotate(attachment, "image", RED, [TAG_A]);
+      const e = await annotate(attachment, "image", BLUE, [TAG_A, TAG_B]);
+      await until(async () => (await exists(fileA(d))) && (await exists(fileA(e))) && (await exists(fileB(e))));
       await settle();
-      await IOUtils.remove(file(d));
-      await IOUtils.write(file(e), new Uint8Array([1, 2, 3]));
-      const stray = PathUtils.join(folder, "22222222.png");
-      const kept = ["notes.png", "README.md", "abcdefgh.png"].map((name) => PathUtils.join(folder, name));
-      for (const path of [stray, ...kept]) await IOUtils.writeUTF8(path, "x");
+      await IOUtils.remove(fileA(d));
+      await IOUtils.write(fileA(e), new Uint8Array([1, 2, 3]));
+      const strays = [PathUtils.join(folderA, "22222222.png"), PathUtils.join(folderB, d.key + ".png")];
+      const kept = ["notes.png", "README.md", "abcdefgh.png"].map((name) => PathUtils.join(folderA, name));
+      for (const path of [...strays, ...kept]) await IOUtils.writeUTF8(path, "x");
       const counts = await clickToolsMenuItem(plugin);
       ok(
         "update counts",
-        counts?.written === 2 && counts.unchanged === 0 && counts.removed === 1 && counts.unrendered === 0,
+        counts?.written === 2 && counts.unchanged === 1 && counts.removed === 2 && counts.unrendered === 0,
         JSON.stringify(counts),
       );
-      ok("update restored a missing file", isColor(await color(file(d)), "red"));
-      ok("update rewrote a wrong file", isColor(await color(file(e)), "blue"));
-      ok("update removed a stray <key>.png", !(await IOUtils.exists(stray)));
+      ok("update restored a missing file", isColor(await color(fileA(d)), "red"));
+      ok("update rewrote a wrong file", isColor(await color(fileA(e)), "blue"));
+      let straysGone = true;
+      for (const path of strays) straysGone &&= await gone(path);
+      ok("update removed <key>.png files no tag of that folder has", straysGone);
       let allKept = true;
-      for (const path of kept) allKept &&= await IOUtils.exists(path);
+      for (const path of kept) allKept &&= await exists(path);
       ok("update kept other files", allKept);
 
       // A PDF that is not downloaded (file sync on demand): no image, the last file stays.
@@ -119,21 +143,23 @@ var AnnotationImagesSelfTest = (() => {
         libraryID: Zotero.Libraries.userLibraryID,
       });
       await IOUtils.remove(await remote.getFilePathAsync());
-      const g = await annotate(remote, "image", RED, ["figure"]);
+      const g = await annotate(remote, "image", RED, [TAG_A]);
       await settle();
-      ok("PDF not downloaded: no file", !(await IOUtils.exists(file(g))));
+      ok("PDF not downloaded: no file", await gone(fileA(g)));
       const remoteCounts = await plugin.updateAll();
       ok(
         "PDF not downloaded: update counts it",
-        remoteCounts?.unrendered === 1 && remoteCounts.unchanged === 2,
+        remoteCounts?.unrendered === 1 && remoteCounts.unchanged === 3,
         JSON.stringify(remoteCounts),
       );
 
-      Zotero.Prefs.set(FOLDER_PREF, "", true);
-      const f = await annotate(attachment, "image", RED, ["figure"]);
+      Zotero.Prefs.set(FOLDERS_PREF, "{not json", true);
+      const f = await annotate(attachment, "image", RED, [TAG_A]);
       await settle();
-      ok("no folder pref: nothing written", !(await IOUtils.exists(file(f))));
-      ok("no folder pref: update stops", (await plugin.updateAll()) === null);
+      ok("invalid folders pref: nothing written", await gone(fileA(f)));
+      ok("invalid folders pref: update stops", (await plugin.updateAll()) === null);
+      Zotero.Prefs.set(FOLDERS_PREF, "{}", true);
+      ok("empty folders pref: update stops", (await plugin.updateAll()) === null);
     } catch (e) {
       ok("suite ran to the end", false, `${e}\n${e.stack || ""}`);
     }

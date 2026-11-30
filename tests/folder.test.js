@@ -13,6 +13,28 @@ test("folderPath expands ~ and ~/ only and drops a trailing slash", () => {
   assert.equal(F.folderPath(undefined, "/home/u"), null);
 });
 
+test("parseFolders groups tags by folder and expands paths", () => {
+  const folders = F.parseFolders(
+    JSON.stringify({ "figure:lab": "~/lab/figures/", "figure:lab2": "~/lab/figures", "figure:thesis": "/t/figs", "": "/x", "e": "" }),
+    "/home/u",
+  );
+  assert.deepEqual(
+    [...folders].map(([folder, tags]) => [folder, [...tags]]),
+    [
+      ["/home/u/lab/figures", ["figure:lab", "figure:lab2"]],
+      ["/t/figs", ["figure:thesis"]],
+    ],
+  );
+  assert.equal(F.parseFolders("", "/home/u").size, 0);
+  assert.equal(F.parseFolders("{}", "/home/u").size, 0);
+});
+
+test("parseFolders rejects anything but an object of strings", () => {
+  for (const bad of ["{", "[]", "null", '"x"', '{"figure": 1}']) {
+    assert.throws(() => F.parseFolders(bad, "/home/u"), undefined, bad);
+  }
+});
+
 test("strayFiles lists only key-named PNGs that no wanted annotation has", () => {
   const isKey = (key) => /^[23456789ABCDEFGHIJKLMNPQRSTUVWXYZ]{8}$/.test(key);
   const names = ["ABCD2345.png", "WXYZ6789.png", "notes.png", "abcd2345.png", "ABCD2345.png.part", "README.md"];

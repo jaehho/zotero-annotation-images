@@ -1,4 +1,4 @@
-// Folder the PNG files go to. Empty turns the plugin off; a leading ~/ is the home folder.
-pref("extensions.zotero-annotation-images.folder", "");
-// Tag that marks an image annotation for the folder.
-pref("extensions.zotero-annotation-images.tag", "figure");
+// Which tag goes to which folder, as a JSON object of tag -> folder, e.g.
+// {"figure:lab": "~/projects/lab/notes/figures"}. A leading ~/ is the home
+// folder. Empty ({}) turns the plugin off.
+pref("extensions.zotero-annotation-images.folders", "{}");

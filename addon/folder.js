@@ -20,6 +20,25 @@ var AnnotationImagesFolder = (() => {
     return path.length > 1 ? path.replace(/\/+$/, "") : path;
   }
 
+  // The folders pref, a JSON object of tag -> folder, as a Map of folder -> Set
+  // of tags, so two tags may share a folder. Folders go through folderPath;
+  // empty tags and folders are skipped. Throws when the pref is not such an object.
+  function parseFolders(pref, home) {
+    const data = JSON.parse(pref || "{}");
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw new Error("not a JSON object of tag to folder");
+    }
+    const folders = new Map();
+    for (const [tag, folder] of Object.entries(data)) {
+      if (typeof folder !== "string") throw new Error(`the folder for tag "${tag}" is not a string`);
+      const path = folderPath(folder, home);
+      if (!tag.trim() || !path) continue;
+      if (!folders.has(path)) folders.set(path, new Set());
+      folders.get(path).add(tag);
+    }
+    return folders;
+  }
+
   // Names in the folder that look like ours (<key>.png, where isKey accepts the
   // key) but belong to no annotation in wantedKeys. Other files are never listed.
   function strayFiles(names, wantedKeys, isKey) {
@@ -30,7 +49,7 @@ var AnnotationImagesFolder = (() => {
     });
   }
 
-  return { sameBytes, folderPath, strayFiles };
+  return { sameBytes, folderPath, parseFolders, strayFiles };
 })();
 
 if (typeof module !== "undefined" && module.exports) {

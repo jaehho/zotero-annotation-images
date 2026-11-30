@@ -32,10 +32,10 @@ EOF
 make -C "$ROOT" xpi >/dev/null
 cp "$(ls -t "$ROOT"/build/zotero-annotation-images-*.xpi | head -1)" "$PROFILE/extensions/$ID.xpi"
 
-# The suite reads this, deletes it, and writes $REPORT. The image folder does not
-# exist yet, so the suite also checks that the plugin creates it.
-jq -n --arg fixture "$ROOT/tests/fixtures/red-blue.pdf" --arg folder "$OUT/figures" --arg report "$REPORT" \
-  '{fixture: $fixture, folder: $folder, report: $report}' >"$DATA/annotation-images-selftest.json"
+# The suite reads this, deletes it, and writes $REPORT. Its image folders (under $OUT) do not
+# exist yet, so the suite also checks that the plugin creates them.
+jq -n --arg fixture "$ROOT/tests/fixtures/red-blue.pdf" --arg root "$OUT" --arg report "$REPORT" \
+  '{fixture: $fixture, root: $root, report: $report}' >"$DATA/annotation-images-selftest.json"
 
 ZPID=""
 cleanup() {

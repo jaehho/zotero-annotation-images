@@ -1,15 +1,16 @@
-/* Keeps every image annotation that carries a tag as <annotationKey>.png in a folder.
+/* Keeps every image annotation that carries a mapped tag as <annotationKey>.png
+ * in that tag's folder (the folders pref maps tag -> folder).
  *
  * Zotero keeps a rendered PNG of each image annotation in
  * <data dir>/cache/library/<key>.png and deletes it when the rectangle changes
  * (Zotero.Item#_saveData). The reader renders a new one right after an edit in
  * this window; an edit that arrives by sync is rendered only on request, so the
  * plugin asks Zotero.PDFWorker.renderAttachmentAnnotations for any image that
- * is missing, then copies the cache file into the folder.
+ * is missing, then copies the cache file into each folder the annotation belongs in.
  */
 "use strict";
 
-const PREF = "extensions.zotero-annotation-images.";
+const FOLDERS_PREF = "extensions.zotero-annotation-images.folders";
 // Coalesces the events of one change (item add/modify, item-tag, the render's
 // own modify) into one pass.
 const SETTLE_MS = 250;
@@ -61,25 +62,32 @@ class AnnotationImagesPlugin {
 
   // -- prefs ---------------------------------------------------------------
 
-  tag() {
-    return Zotero.Prefs.get(PREF + "tag", true);
-  }
-
-  // The folder pref as an absolute path, or null when unset or relative. The
-  // folder itself need not exist yet.
-  folder() {
-    const pref = Zotero.Prefs.get(PREF + "folder", true);
-    const path = F.folderPath(pref, Services.dirsvc.get("Home", Ci.nsIFile).path);
-    if (path && !PathUtils.isAbsolute(path)) {
-      log(`folder pref is not an absolute path: ${pref}`);
+  // The folders pref as a Map of absolute folder -> Set of tags, or null when
+  // the pref is not valid JSON of that shape. Folders need not exist yet.
+  folders() {
+    const pref = Zotero.Prefs.get(FOLDERS_PREF, true);
+    let folders;
+    try {
+      folders = F.parseFolders(pref, Services.dirsvc.get("Home", Ci.nsIFile).path);
+    } catch (e) {
+      log(`${FOLDERS_PREF} is ${e.message}: ${pref}`);
       return null;
     }
-    return path;
+    for (const folder of folders.keys()) {
+      if (!PathUtils.isAbsolute(folder)) {
+        log(`skipping ${folder}: not an absolute path`);
+        folders.delete(folder);
+      }
+    }
+    return folders;
   }
 
-  wanted(item) {
+  wanted(item, tags) {
     return (
-      item.isAnnotation() && item.annotationType === "image" && !item.deleted && item.hasTag(this.tag())
+      item.isAnnotation() &&
+      item.annotationType === "image" &&
+      !item.deleted &&
+      item.getTags().some(({ tag }) => tags.has(tag))
     );
   }
 
@@ -118,11 +126,19 @@ class AnnotationImagesPlugin {
   async drain() {
     const batch = [...this.pending];
     this.pending.clear();
+    const folders = this.folders();
+    if (!folders?.size) return;
     for (const [key, itemID] of batch) {
       const item = itemID && Zotero.Items.get(itemID);
       try {
-        if (item && this.wanted(item)) await this.write(item);
-        else await this.remove(key);
+        const targets = new Set(
+          [...folders].filter(([, tags]) => item && this.wanted(item, tags)).map(([folder]) => folder),
+        );
+        const bytes = targets.size ? await this.cacheImage(item) : null;
+        for (const folder of folders.keys()) {
+          if (!targets.has(folder)) await this.remove(key, folder);
+          else if (bytes) await this.write(key, bytes, folder);
+        }
       } catch (e) {
         Zotero.logError(e);
       }
@@ -131,21 +147,8 @@ class AnnotationImagesPlugin {
 
   // -- files ---------------------------------------------------------------
 
-  // Copies the annotation's cache image into the folder, rendering it first if
-  // Zotero has none. Returns "written", "unchanged", "unrendered" or "no-folder".
-  async write(item) {
-    const folder = this.folder();
-    if (!folder) return "no-folder";
-    const bytes = await this.cacheImage(item);
-    if (!bytes) return "unrendered";
-    await IOUtils.makeDirectory(folder, { createAncestors: false, ignoreExisting: true });
-    const dest = PathUtils.join(folder, item.key + ".png");
-    if ((await IOUtils.exists(dest)) && F.sameBytes(await IOUtils.read(dest), bytes)) return "unchanged";
-    await IOUtils.write(dest, bytes, { tmpPath: dest + ".part" });
-    log(`wrote ${dest}`);
-    return "written";
-  }
-
+  // The annotation's cache image, rendered first if Zotero has none, or null
+  // when it cannot be rendered (no local PDF).
   async cacheImage(item) {
     const path = Zotero.Annotations.getCacheImagePath(item);
     if (!(await IOUtils.exists(path))) {
@@ -167,9 +170,17 @@ class AnnotationImagesPlugin {
     return IOUtils.read(path);
   }
 
-  async remove(key) {
-    const folder = this.folder();
-    if (!folder) return false;
+  // Returns "written" or "unchanged". The folder is created if its parent exists.
+  async write(key, bytes, folder) {
+    await IOUtils.makeDirectory(folder, { createAncestors: false, ignoreExisting: true });
+    const dest = PathUtils.join(folder, key + ".png");
+    if ((await IOUtils.exists(dest)) && F.sameBytes(await IOUtils.read(dest), bytes)) return "unchanged";
+    await IOUtils.write(dest, bytes, { tmpPath: dest + ".part" });
+    log(`wrote ${dest}`);
+    return "written";
+  }
+
+  async remove(key, folder) {
     const path = PathUtils.join(folder, key + ".png");
     if (!(await IOUtils.exists(path))) return false;
     await IOUtils.remove(path);
@@ -183,37 +194,47 @@ class AnnotationImagesPlugin {
     return this.enqueue(() => this.reconcile());
   }
 
-  // Writes every wanted annotation and removes <key>.png files that belong to
-  // none, for backfill and for changes made while the plugin was off.
+  // Writes every wanted annotation into its folders and removes <key>.png files
+  // that belong to none, for backfill and for changes made while the plugin was off.
   async reconcile() {
     const progress = new Zotero.ProgressWindow({ closeOnClick: true });
     progress.changeHeadline("Annotation Images");
     const line = new progress.ItemProgress(null, "Finding tagged image annotations…");
     progress.show();
 
-    const folder = this.folder();
-    if (!folder) {
+    const folders = this.folders();
+    if (!folders?.size) {
       line.setError();
-      line.setText(`Set ${PREF}folder in the Config Editor first.`);
-      progress.startCloseTimer(8000);
+      line.setText(
+        folders
+          ? `Set ${FOLDERS_PREF} in the Config Editor first, e.g. {"figure": "~/notes/figures"}.`
+          : `${FOLDERS_PREF} is not a JSON object of tag to folder.`,
+      );
+      progress.startCloseTimer(10000);
       return null;
     }
 
-    const items = await this.wantedItems();
+    const items = await this.taggedImages(new Set([...folders.values()].flatMap((tags) => [...tags])));
     const counts = { written: 0, unchanged: 0, unrendered: 0, removed: 0 };
     for (const [i, item] of items.entries()) {
       line.setText(`Writing ${i + 1} of ${items.length}`);
       line.setProgress((100 * i) / items.length);
-      counts[await this.write(item)]++;
+      const bytes = await this.cacheImage(item);
+      for (const [folder, tags] of folders) {
+        if (!this.wanted(item, tags)) continue;
+        counts[bytes ? await this.write(item.key, bytes, folder) : "unrendered"]++;
+      }
     }
 
-    const wantedKeys = new Set(items.map((item) => item.key));
-    const names = (await IOUtils.exists(folder))
-      ? (await IOUtils.getChildren(folder)).map((path) => PathUtils.filename(path))
-      : [];
-    for (const name of F.strayFiles(names, wantedKeys, (key) => Zotero.Utilities.isValidObjectKey(key))) {
-      await IOUtils.remove(PathUtils.join(folder, name));
-      counts.removed++;
+    const isKey = (key) => Zotero.Utilities.isValidObjectKey(key);
+    for (const [folder, tags] of folders) {
+      if (!(await IOUtils.exists(folder))) continue;
+      const keys = new Set(items.filter((item) => this.wanted(item, tags)).map((item) => item.key));
+      const names = (await IOUtils.getChildren(folder)).map((path) => PathUtils.filename(path));
+      for (const name of F.strayFiles(names, keys, isKey)) {
+        await IOUtils.remove(PathUtils.join(folder, name));
+        counts.removed++;
+      }
     }
 
     line.setProgress(100);
@@ -225,14 +246,18 @@ class AnnotationImagesPlugin {
     return counts;
   }
 
-  async wantedItems() {
-    const tagID = Zotero.Tags.getID(this.tag());
-    if (!tagID) return [];
-    const items = [];
-    for (const { libraryID } of Zotero.Libraries.getAll()) {
-      const ids = await Zotero.Tags.getTagItems(libraryID, tagID);
-      items.push(...Zotero.Items.get(ids).filter((item) => item && this.wanted(item)));
+  // Image annotations, in any library, that carry one of the tags.
+  async taggedImages(tags) {
+    const items = new Map();
+    for (const tag of tags) {
+      const tagID = Zotero.Tags.getID(tag);
+      if (!tagID) continue;
+      for (const { libraryID } of Zotero.Libraries.getAll()) {
+        for (const item of Zotero.Items.get(await Zotero.Tags.getTagItems(libraryID, tagID))) {
+          if (item && this.wanted(item, tags)) items.set(item.id, item);
+        }
+      }
     }
-    return items;
+    return [...items.values()];
   }
 }
