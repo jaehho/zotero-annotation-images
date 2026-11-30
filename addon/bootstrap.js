@@ -1,4 +1,4 @@
-/* Annotation Images for Zotero: tagged image annotations as <key>.png files in a folder. */
+/* Annotation Images for Zotero: tagged image annotations as <key>.png files, one folder per project. */
 
 var AnnotationImages;
 
@@ -12,7 +12,10 @@ function uninstall() {}
 async function startup({ id, rootURI }) {
   Services.scriptloader.loadSubScript(rootURI + "folder.js");
   Services.scriptloader.loadSubScript(rootURI + "annotation-images.js");
-  AnnotationImages = new AnnotationImagesPlugin({ id });
+  Services.scriptloader.loadSubScript(rootURI + "pane.js");
+  AnnotationImages = new AnnotationImagesPlugin({ id, rootURI });
+  // The settings pane's markup reaches the plugin through this.
+  Zotero.AnnotationImages = AnnotationImages;
   AnnotationImages.start();
   for (const win of Zotero.getMainWindows()) AnnotationImages.addToWindow(win);
 
@@ -35,6 +38,7 @@ async function runSelfTest(options) {
 function shutdown() {
   for (const win of Zotero.getMainWindows()) AnnotationImages?.removeFromWindow(win);
   AnnotationImages?.stop();
+  delete Zotero.AnnotationImages;
   AnnotationImages = null;
 }
 

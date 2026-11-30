@@ -1,0 +1,21 @@
+#annotation-images-projects {
+  display: grid;
+  grid-template-columns: minmax(6em, 1fr) minmax(10em, 2fr) auto minmax(8em, 1.5fr) auto;
+  gap: 6px 8px;
+  align-items: center;
+  margin-block: 8px;
+}
+
+#annotation-images-projects input,
+#annotation-images-projects select {
+  min-width: 0;
+  margin: 0;
+}
+
+.annotation-images-heading {
+  font-weight: 600;
+}
+
+#annotation-images-error {
+  color: var(--accent-red, red);
+}

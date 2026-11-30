@@ -13,26 +13,50 @@ test("folderPath expands ~ and ~/ only and drops a trailing slash", () => {
   assert.equal(F.folderPath(undefined, "/home/u"), null);
 });
 
-test("parseFolders groups tags by folder and expands paths", () => {
-  const folders = F.parseFolders(
-    JSON.stringify({ "figure:lab": "~/lab/figures/", "figure:lab2": "~/lab/figures", "figure:thesis": "/t/figs", "": "/x", "e": "" }),
+test("parseProjects expands folders, parses collections and drops incomplete projects", () => {
+  const projects = F.parseProjects(
+    JSON.stringify([
+      { tag: " fig:lab ", folder: "~/lab/figures/", collection: "1/ABCD2345" },
+      { tag: "fig:thesis", folder: "/t/figs", collection: "bad" },
+      { tag: "fig:none", folder: "/n" },
+      { tag: "", folder: "/x" },
+      { tag: "e", folder: "" },
+      {},
+    ]),
     "/home/u",
   );
-  assert.deepEqual(
-    [...folders].map(([folder, tags]) => [folder, [...tags]]),
-    [
-      ["/home/u/lab/figures", ["figure:lab", "figure:lab2"]],
-      ["/t/figs", ["figure:thesis"]],
-    ],
-  );
-  assert.equal(F.parseFolders("", "/home/u").size, 0);
-  assert.equal(F.parseFolders("{}", "/home/u").size, 0);
+  assert.deepEqual(projects, [
+    { tag: "fig:lab", folder: "/home/u/lab/figures", collection: { libraryID: 1, key: "ABCD2345" } },
+    { tag: "fig:thesis", folder: "/t/figs", collection: null },
+    { tag: "fig:none", folder: "/n", collection: null },
+  ]);
+  assert.deepEqual(F.parseProjects("", "/home/u"), []);
 });
 
-test("parseFolders rejects anything but an object of strings", () => {
-  for (const bad of ["{", "[]", "null", '"x"', '{"figure": 1}']) {
-    assert.throws(() => F.parseFolders(bad, "/home/u"), undefined, bad);
+test("parseProjects rejects anything but an array of projects with string fields", () => {
+  for (const bad of ["[", "{}", "null", '"x"', '[{"tag": 1, "folder": "/x"}]', '[{"tag": "t", "folder": 2}]']) {
+    assert.throws(() => F.parseProjects(bad, "/home/u"), undefined, bad);
   }
+});
+
+test("foldersOf groups tags by folder", () => {
+  const folders = F.foldersOf([
+    { tag: "a", folder: "/f" },
+    { tag: "b", folder: "/f" },
+    { tag: "c", folder: "/g" },
+  ]);
+  assert.deepEqual([...folders].map(([folder, tags]) => [folder, [...tags]]), [
+    ["/f", ["a", "b"]],
+    ["/g", ["c"]],
+  ]);
+});
+
+test("projectsFromFolders converts version 0.2's tag -> folder object", () => {
+  assert.deepEqual(F.projectsFromFolders('{"fig:lab": "~/lab/figures", "": "/x", "e": " ", "n": 1}'), [
+    { tag: "fig:lab", folder: "~/lab/figures" },
+  ]);
+  assert.deepEqual(F.projectsFromFolders(""), []);
+  assert.throws(() => F.projectsFromFolders("[]"));
 });
 
 test("strayFiles lists only key-named PNGs that no wanted annotation has", () => {
