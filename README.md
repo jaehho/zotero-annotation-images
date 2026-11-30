@@ -1,6 +1,6 @@
 # Annotation Images for Zotero
 
-A Zotero 10 plugin that keeps image (area) annotations as `<annotationKey>.png` files in folders you choose, one folder per tag, and keeps those folders current. A tag per project (`figure:lab` → the lab's notes, `figure:thesis` → the thesis) sends each figure where it is used; an annotation with two such tags goes to both folders. Notes in a git repo or an Obsidian vault can then link `figures/<key>.png` by a relative path, next to the `zotero://open-pdf/...&annotation=<key>` link that opens the annotation.
+A Zotero 10 plugin that keeps image (area) annotations as `<annotationKey>.png` files in folders you choose, one folder per tag, and keeps those folders current. A tag per project (`fig:lab` → the lab's notes, `fig:thesis` → the thesis) sends each figure where it is used; an annotation with two such tags goes to both folders. Notes in a git repo or an Obsidian vault can then link `figures/<key>.png` by a relative path, next to the `zotero://open-pdf/...&annotation=<key>` link that opens the annotation.
 
 - Tagging an image annotation writes its file into that tag's folder; removing the tag removes it from that folder, and trashing or deleting the annotation removes it from all of them.
 - Changing the rectangle replaces the file under the same name, whether you edit it in the reader or the edit arrives by sync.
@@ -16,7 +16,7 @@ Download the `.xpi` from the [latest release](https://github.com/jaehho/zotero-a
 One pref, set in Settings → Advanced → Config Editor: `extensions.zotero-annotation-images.folders`, a JSON object that maps each tag to its folder. The default, `{}`, turns the plugin off.
 
 ```json
-{"figure:lab": "~/projects/lab/notes/figures", "figure:thesis": "~/projects/thesis/figures"}
+{"fig:lab": "~/projects/lab/notes/figures", "fig:thesis": "~/projects/thesis/figures"}
 ```
 
 A leading `~/` is your home folder, and a folder is created if its parent exists. Two tags may share a folder. After changing the pref, run Tools → Update Annotation Images; a folder you drop from the pref keeps its files.
