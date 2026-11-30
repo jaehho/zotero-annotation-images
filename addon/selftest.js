@@ -83,6 +83,29 @@ var AnnotationImagesSelfTest = (() => {
         await until(async () => same(await IOUtils.read(fileA(a)), green)),
       );
 
+      // A moved rectangle, as the user drags it in the reader: the reader saves the new
+      // position, then renders the region and saves the image as a separate change.
+      const reader = await Zotero.Reader.open(attachment.id);
+      await reader._initPromise;
+      const view = reader._internalReader._primaryView;
+      await view.initializedPromise;
+      await until(() => !!view._pdfRenderer);
+      const annotations = reader._internalReader._annotationManager;
+      await until(() => annotations._annotations.some((x) => x.id === a.key));
+      await Zotero.Promise.delay(1000);
+      annotations.updateAnnotations(
+        Components.utils.cloneInto(
+          [{ id: a.key, position: { pageIndex: 0, rects: [BLUE] }, sortIndex: a.annotationSortIndex }],
+          reader._iframeWindow,
+        ),
+      );
+      ok(
+        "move in the reader replaces the file",
+        await until(async () => isColor(await color(fileA(a)), "blue")),
+        await color(fileA(a)),
+      );
+      Zotero.getMainWindow().Zotero_Tabs.close(reader.tabID);
+
       a.addTag(TAG_B);
       await a.saveTx();
       ok("second project's tag: written to both folders", await until(() => exists(fileB(a))));
