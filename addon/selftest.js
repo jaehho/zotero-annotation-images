@@ -106,6 +106,25 @@ var AnnotationImagesSelfTest = (() => {
       );
       Zotero.getMainWindow().Zotero_Tabs.close(reader.tabID);
 
+      // The same move with a reader on screen, which renders the region itself: it saves the
+      // position at once and its image about a second later, in a second save that changes no
+      // field and so sends no notifier event. The file must end as the reader's image.
+      const moved = new Zotero.Notifier.Queue();
+      await Zotero.Annotations.saveFromJSON(
+        attachment,
+        { ...readerJSON(a), position: { pageIndex: 0, rects: [RED] } },
+        { notifierQueue: moved },
+      );
+      await Zotero.Notifier.commit(moved);
+      await Zotero.Promise.delay(1000);
+      const magenta = await solidPng("rgb(200, 0, 200)");
+      await Zotero.Annotations.saveCacheImage(a, new (Zotero.getMainWindow().Blob)([magenta]));
+      ok(
+        "reader's image saved after the move is copied",
+        await until(async () => same(await IOUtils.read(fileA(a)), magenta)),
+        await color(fileA(a)),
+      );
+
       a.addTag(TAG_B);
       await a.saveTx();
       ok("second project's tag: written to both folders", await until(() => exists(fileB(a))));

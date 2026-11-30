@@ -28,10 +28,12 @@ class AnnotationImagesPlugin {
     this.work = Promise.resolve();
     this.observerID = null;
     this.menuID = null;
+    this.saveCacheImage = null;
   }
 
   start() {
     this.observerID = Zotero.Notifier.registerObserver(this, ["item", "item-tag"], "annotationImages");
+    this.hookCacheImages();
     this.menuID = Zotero.MenuManager.registerMenu({
       menuID: "annotation-images-update",
       pluginID: this.id,
@@ -50,6 +52,36 @@ class AnnotationImagesPlugin {
     clearTimeout(this.timer);
     Zotero.Notifier.unregisterObserver(this.observerID);
     Zotero.MenuManager.unregisterMenu(this.menuID);
+    this.unhookCacheImages();
+  }
+
+  // The reader saves the image of a moved rectangle about a second after the move, in a save
+  // that changes no field and so sends no notifier event; only this call marks the moment the
+  // final image exists. Zotero has no event for it, so the plugin wraps the call.
+  hookCacheImages() {
+    const original = Zotero.Annotations.saveCacheImage;
+    const plugin = this;
+    const hooked = async function (annotation, blob) {
+      const file = await original.call(this, annotation, blob);
+      if (plugin.saveCacheImage === hooked) {
+        const id = Zotero.Items.getIDFromLibraryAndKey(annotation.libraryID, annotation.key);
+        if (id) plugin.schedule(annotation.key, id);
+      }
+      return file;
+    };
+    hooked.original = original;
+    Zotero.Annotations.saveCacheImage = hooked;
+    this.saveCacheImage = hooked;
+  }
+
+  // Restores the original only if no one wrapped it after us; otherwise our wrapper
+  // stays in the chain and does nothing once this.saveCacheImage no longer points to it.
+  unhookCacheImages() {
+    const hooked = this.saveCacheImage;
+    this.saveCacheImage = null;
+    if (hooked && Zotero.Annotations.saveCacheImage === hooked) {
+      Zotero.Annotations.saveCacheImage = hooked.original;
+    }
   }
 
   addToWindow(win) {
